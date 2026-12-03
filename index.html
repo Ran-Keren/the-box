@@ -32,7 +32,7 @@ table{width:100%;border-collapse:collapse;font-size:.9rem}td{border-bottom:1px s
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import { getAuth, setPersistence, browserLocalPersistence, signInAnonymously } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
-import { getFirestore, doc, getDoc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+import { getFirestore, doc, getDoc, setDoc, serverTimestamp, collection, getDocs, writeBatch } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 
 // 1) Paste your Firebase web-app config here (Firebase Console > Project settings > Your apps).
 const firebaseConfig = {
@@ -131,9 +131,94 @@ function pick(){
 const FEM=[1,3,5];const need=k=>FEM.includes(k)?"את צריכה:":"אתה צריך:";
 function show(i){
  const p=ROLES[ASSIGN[i]];
- app.innerHTML=`<h1>📦 הקופסה של סבא דני</h1>
+ let html=`<h1>📦 הקופסה של סבא דני</h1>
  <div class="card"><div class="sp">${esc(p.s)}</div></div>
  <div class="card"><b>${need(i)}</b><div class="sp">${esc(p.m)}</div></div>`;
+ if(p.t) html+=`<div class="card"><b>טיפ:</b><div class="sp">${esc(p.t)}</div></div>`;
+ if(p.w) html+=`<div class="card"><div class="lbl">מילת סוד שלך (חלק מהרמז למיקום):</div><div class="word">${esc(p.w)}</div></div>`;
+ // Admin options only for רן (index 4)
+ if(i===4){
+  html+=`<div class="card warn"><b>🔧 אפשרויות מארגן (רן בלבד)</b>
+  <button id="btnAllRoles" class="g">הצג את כל התפקידים והמשימות</button>
+  <button id="btnWhoChose" class="g">מי כבר בחר תפקיד?</button>
+  <button id="btnReset">אפס את כל המשחק (מחק בחירות)</button>
+  <div class="err" id="adminMsg"></div></div>`;
+ }
+ app.innerHTML=html;
+ if(i===4){
+  $("btnAllRoles").onclick=()=>showAllObjectives(i);
+  $("btnWhoChose").onclick=()=>showWhoChose(i);
+  $("btnReset").onclick=()=>resetAllGame(i);
+ }
+}
+
+function showAllObjectives(backTo){
+ let html=`<h1>📦 כל התפקידים (לעיני רן בלבד)</h1>
+ <button id="backBtn" class="g">← חזרה לתפקיד שלי</button>`;
+ NAMES.forEach((name,idx)=>{
+  const role=ROLES[ASSIGN[idx]];
+  const genderNeed=need(idx);
+  html+=`<div class="card">
+   <div class="role">${esc(name)}</div>
+   <div class="sp"><b>סיפור:</b> ${esc(role.s)}</div>
+   <div class="sp"><b>${genderNeed}</b> ${esc(role.m)}</div>`;
+  if(role.t) html+=`<div class="sp"><b>טיפ:</b> ${esc(role.t)}</div>`;
+  if(role.w) html+=`<div class="lbl">מילת סוד: <b>${esc(role.w)}</b></div>`;
+  html+=`</div>`;
+ });
+ html+=`<button id="backBtn2" class="g">← חזרה לתפקיד שלי</button>`;
+ app.innerHTML=html;
+ $("backBtn").onclick=$("backBtn2").onclick=()=>show(backTo);
+}
+
+async function showWhoChose(backTo){
+ app.innerHTML=`<h1>📦 מי כבר בחר?</h1><div class="card">טוען...</div>`;
+ try{
+  const snap=await getDocs(collection(db,"userAssignments"));
+  const taken={};
+  snap.forEach(d=>{
+   const ni=d.data().nameIndex;
+   if(Number.isInteger(ni)&&NAMES[ni]) taken[ni]=(taken[ni]||0)+1;
+  });
+  let html=`<h1>📦 מי כבר בחר?</h1>
+  <button id="backBtn" class="g">← חזרה</button>
+  <div class="card"><table><tr><th>שם</th><th>נבחר?</th></tr>`;
+  NAMES.forEach((n,i)=>{
+   const cnt=taken[i]||0;
+   html+=`<tr><td>${esc(n)}</td><td>${cnt? (cnt>1? cnt+" פעמים ⚠️":"✅ כן") : "— עדיין לא"}</td></tr>`;
+  });
+  html+=`</table><div class="sm">סה״כ ${snap.size} בחירות שמורות</div></div>
+  <button id="backBtn2" class="g">← חזרה</button>`;
+  app.innerHTML=html;
+  $("backBtn").onclick=$("backBtn2").onclick=()=>show(backTo);
+ }catch(e){
+  app.innerHTML=`<h1>שגיאה</h1><div class="card err">${esc(e.message)}</div><button id="backBtn" class="g">חזרה</button>`;
+  $("backBtn").onclick=()=>show(backTo);
+ }
+}
+
+async function resetAllGame(backTo){
+ if(!confirm("האם אתה בטוח שברצונך לאפס את כל המשחק?\nזה ימחק את כל הבחירות של כולם, וכולם יצטרכו לבחור מחדש אחרי רענון.")) return;
+ const msg=$("adminMsg");
+ if(msg) msg.textContent="מוחק...";
+ try{
+  const snap=await getDocs(collection(db,"userAssignments"));
+  if(snap.empty){
+   alert("אין מה למחוק – אף אחד עדיין לא בחר.");
+   if(msg) msg.textContent="";
+   return;
+  }
+  const batch=writeBatch(db);
+  snap.docs.forEach(d=>batch.delete(d.ref));
+  await batch.commit();
+  alert(`נמחקו ${snap.size} בחירות בהצלחה.\nכולם צריכים לרענן את הדף ולבחור מחדש.`);
+  // also clear current view so Ran can re-pick if wanted
+  location.reload();
+ }catch(e){
+  console.error(e);
+  alert("שגיאה במחיקה: "+e.message+"\n(ייתכן שצריך לעדכן כללי אבטחה ב-Firestore לאפשר מחיקה)");
+  if(msg) msg.textContent="שגיאה: "+e.message;
+ }
 }
 
 async function start(){
